@@ -9,7 +9,7 @@ secretName: domaine-des-reves-bleus-secrets
 
 # ── Backend (Node.js) ─────────────────────────────────────────────────────────
 backend:
-  image: ghcr.io/emmguardia/domaine-des-reves-bleus-back@sha256:8d56d1126b911b5a8a80bb3e0b25088ae62ed735fbfae067afc6c9b7dea94cff
+  image: ghcr.io/emmguardia/domaine-des-reves-bleus-back@sha256:b78f05ba434831761d9c481f69a20f054841cbd1bc2fa58347509f4a091de7f0
   imagePullPolicy: IfNotPresent
   # 2 réplicas sur 2 nœuds : la perte (ou le drain) d'un nœud ne coupe plus le site. Possible car l'auth est en
   # JWT, les images en base et les migrations lancées à la main. Limite : rate-limit et bannissement d'IP sont en
@@ -50,7 +50,7 @@ backend:
 
 # ── Frontend (nginx) ──────────────────────────────────────────────────────────
 frontend:
-  image: ghcr.io/emmguardia/domaine-des-reves-bleus-front@sha256:f4f868d535024b3884205a0680395b9f1be0679259d62d9841091ac3d4be820c
+  image: ghcr.io/emmguardia/domaine-des-reves-bleus-front@sha256:9e81183b58f9d78b95493cba1bb766adb831f7ee3999d42ab12d856f0732c75c
   imagePullPolicy: IfNotPresent
   replicas: 2
   strategy:
