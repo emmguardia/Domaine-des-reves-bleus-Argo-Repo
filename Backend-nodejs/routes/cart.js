@@ -3,6 +3,7 @@ import { query, transaction } from '../config/database.js';
 import { verifyToken } from '../middleware/auth.js';
 import { validateCartItem } from '../middleware/validation.js';
 import { publicRateLimiter } from '../config/security.js';
+import { cartLine } from '../utils/pricing.js';
 
 const router = express.Router();
 
@@ -49,11 +50,11 @@ router.get('/', async (req, res) => {
     // envoyée lors de la sauvegarde panier (pour éviter le 413), on la récupère
     // directement depuis la table products.
     const cartItems = await query(
-      `SELECT ci.item_id, ci.name, COALESCE(p.price, ci.price) AS price,
+      `SELECT ci.item_id, ci.name, p.price,
               ci.quantity, COALESCE(NULLIF(ci.image, ''), p.image) AS image,
               ci.volume, ci.weight_grams, ci.fragrance
        FROM cart_items ci
-       LEFT JOIN products p ON p.id = ci.item_id
+       JOIN products p ON p.id = ci.item_id
        WHERE ci.cart_id = ?`,
       [cart.id]
     );
@@ -118,21 +119,33 @@ router.post('/', validateCartItem, async (req, res) => {
       await conn.query('DELETE FROM cart_items WHERE cart_id = ?', [cartId]);
       console.log(`🛒 [CART-UPDATE] Anciennes lignes supprimées cartId=${toSafeNumber(cartId)}`);
 
-      // Ajouter les nouveaux items
+      // Nom, prix et poids viennent du catalogue, jamais du navigateur.
+      const ids = [...new Set(items.map(item => Number(item.id)))];
+      const products = ids.length === 0 ? [] : await conn.query(
+        `SELECT id, name, price, weight_grams, volumes, fragrances FROM products
+         WHERE id IN (${ids.map(() => '?').join(', ')})`,
+        ids
+      );
+      const catalog = new Map(products.map(p => [Number(p.id), p]));
+
+      // Ajouter les nouveaux items (un produit absent du catalogue est ignoré)
       for (const item of items) {
+        const product = catalog.get(Number(item.id));
+        if (!product) continue;
+        const line = cartLine(product, item);
         await conn.query(
           `INSERT INTO cart_items (cart_id, item_id, name, price, quantity, image, volume, weight_grams, fragrance)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             cartId,
             item.id,
-            item.name,
-            item.price,
+            line.name,
+            line.price,
             item.quantity,
             item.image,
-            item.volume || null,
-            item.weightGrams || 100,
-            item.fragrance || null
+            line.volume,
+            line.weightGrams,
+            line.fragrance
           ]
         );
       }
@@ -153,11 +166,11 @@ router.post('/', validateCartItem, async (req, res) => {
 
     const cart = carts[0];
     const cartItems = await query(
-      `SELECT ci.item_id, ci.name, COALESCE(p.price, ci.price) AS price,
+      `SELECT ci.item_id, ci.name, p.price,
               ci.quantity, COALESCE(NULLIF(ci.image, ''), p.image) AS image,
               ci.volume, ci.weight_grams, ci.fragrance
        FROM cart_items ci
-       LEFT JOIN products p ON p.id = ci.item_id
+       JOIN products p ON p.id = ci.item_id
        WHERE ci.cart_id = ?`,
       [cart.id]
     );

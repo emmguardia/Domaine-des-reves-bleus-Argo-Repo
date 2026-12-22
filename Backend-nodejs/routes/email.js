@@ -1,14 +1,19 @@
 import express from 'express';
 import { 
   sendNewContactNotificationEmail, 
-  sendContactConfirmationEmail,
-  sendOrderConfirmationEmail,
-  sendNewOrderNotificationEmail
+  sendContactConfirmationEmail
 } from '../utils/email.js';
-import { publicRateLimiter, apiRateLimiter } from '../config/security.js';
+import { publicRateLimiter } from '../config/security.js';
 import { body, handleValidationErrors } from '../middleware/validation.js';
 
 const router = express.Router();
+
+/**
+ * Un nom qui contient un lien ou une adresse sert à faire passer du spam dans
+ * l'accusé de réception, envoyé à une adresse que n'importe qui peut saisir.
+ */
+const isPlainName = (name) => typeof name === 'string' && name.length <= 100
+  && !/[/:<>@\r\n]|\.\p{L}{2,}(\s|$)/u.test(name);
 
 /**
  * POST /api/email/contact
@@ -47,10 +52,9 @@ router.post('/contact', publicRateLimiter, [
     }
 
     // Envoyer l'email de confirmation à l'utilisateur
-    const userResult = await sendContactConfirmationEmail(email, {
-      firstName,
-      lastName
-    });
+    const userResult = isPlainName(firstName) && isPlainName(lastName)
+      ? await sendContactConfirmationEmail(email, { firstName, lastName })
+      : { success: false, error: 'nom suspect, accusé de réception non envoyé' };
 
     if (!userResult.success) {
       console.error('❌ [EMAIL-CONTACT] Erreur lors de l\'envoi de confirmation:', userResult.error);
@@ -65,81 +69,6 @@ router.post('/contact', publicRateLimiter, [
     res.status(500).json({
       error: 'Erreur serveur',
       detail: 'Erreur lors de l\'envoi du message'
-    });
-  }
-});
-
-/**
- * POST /api/email/order-confirmation
- * Envoie un email de confirmation de commande (authentifié)
- */
-router.post('/order-confirmation', apiRateLimiter, [
-  body('email').trim().isEmail().withMessage('Email invalide').normalizeEmail(),
-  body('firstName').trim().notEmpty().withMessage('Le prénom est requis'),
-  body('lastName').trim().notEmpty().withMessage('Le nom est requis'),
-  body('orderNumber').trim().notEmpty().withMessage('Le numéro de commande est requis'),
-  body('orderDate').trim().notEmpty().withMessage('La date de commande est requise'),
-  body('items').isArray().withMessage('Les articles sont requis'),
-  body('totalAmount').isNumeric().withMessage('Le montant total est requis'),
-  body('shippingCost').isNumeric().withMessage('Les frais de livraison sont requis'),
-  body('shippingAddress').trim().notEmpty().withMessage('L\'adresse de livraison est requise'),
-  handleValidationErrors
-], async (req, res) => {
-  try {
-    const { email, firstName, lastName, orderNumber, orderDate, items, totalAmount, shippingCost, shippingAddress } = req.body;
-
-    console.log(`📧 [EMAIL-ORDER] Confirmation de commande #${orderNumber} pour ${email}`);
-
-    // Envoyer l'email de confirmation au client
-    const userResult = await sendOrderConfirmationEmail(email, {
-      firstName,
-      lastName,
-      orderNumber,
-      orderDate,
-      items: items.map(item => ({
-        name: item.name || item.item_name || 'Produit',
-        quantity: item.quantity || 1,
-        price: parseFloat(item.price || item.item_price || 0)
-      })),
-      totalAmount: parseFloat(totalAmount),
-      shippingCost: parseFloat(shippingCost),
-      shippingAddress
-    });
-
-    if (!userResult.success) {
-      console.error('❌ [EMAIL-ORDER] Erreur lors de l\'envoi au client:', userResult.error);
-    }
-
-    // Envoyer l'email de notification à l'admin
-    const adminResult = await sendNewOrderNotificationEmail({
-      orderNumber,
-      customerName: `${firstName} ${lastName}`,
-      customerEmail: email,
-      customerPhone: req.body.phone || null,
-      items: items.map(item => ({
-        name: item.name || item.item_name || 'Produit',
-        quantity: item.quantity || 1,
-        price: parseFloat(item.price || item.item_price || 0)
-      })),
-      totalAmount: parseFloat(totalAmount),
-      shippingCost: parseFloat(shippingCost),
-      shippingAddress,
-      paymentMethod: req.body.paymentMethod || 'Stripe'
-    });
-
-    if (!adminResult.success) {
-      console.error('❌ [EMAIL-ORDER] Erreur lors de l\'envoi à l\'admin:', adminResult.error);
-    }
-
-    res.json({
-      success: true,
-      message: 'Email de confirmation envoyé'
-    });
-  } catch (error) {
-    console.error('❌ [EMAIL-ORDER] Erreur:', error);
-    res.status(500).json({
-      error: 'Erreur serveur',
-      detail: 'Erreur lors de l\'envoi de l\'email de confirmation'
     });
   }
 });

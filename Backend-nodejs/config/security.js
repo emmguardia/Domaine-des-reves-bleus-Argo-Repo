@@ -135,7 +135,10 @@ export const validateOrigin = (req, res, next) => {
     return next();
   }
 
-  const isAllowed = allowedOrigins.some(allowed => origin.startsWith(allowed));
+  // Comparaison exacte : startsWith laissait passer https://domainedesrevesbleus.eu.pirate.com
+  const originOf = (url) => { try { return new URL(url).origin; } catch { return null; } };
+  const source = originOf(origin);
+  const isAllowed = source !== null && allowedOrigins.some(allowed => originOf(allowed) === source);
   
   if (!isAllowed && process.env.NODE_ENV === 'production') {
     console.warn(`⚠️  [SECURITY] Requête depuis une origine non autorisée: ${origin} (IP: ${req.ip})`);

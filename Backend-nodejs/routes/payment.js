@@ -6,6 +6,8 @@ import { publicRateLimiter } from '../config/security.js';
 import { sendOrderConfirmationEmail, sendNewOrderNotificationEmail } from '../utils/email.js';
 import { getStripe } from '../config/stripe.js';
 import logger from '../config/logger.js';
+import { confirmPaidOrder } from '../utils/orders.js';
+import { paymentMatchesCart, shippingEuros as computeShippingEuros, subtotalCents as computeSubtotalCents } from '../utils/pricing.js';
 
 const router = express.Router();
 
@@ -90,10 +92,10 @@ router.post('/create-payment-intent', validateCreatePaymentIntent, async (req, r
 
       const items = await conn.query(
         `SELECT ci.item_id, ci.name, ci.quantity,
-                COALESCE(p.price, ci.price) as unit_price,
+                p.price as unit_price,
                 ci.volume, ci.fragrance, ci.weight_grams
          FROM cart_items ci
-         LEFT JOIN products p ON p.id = ci.item_id
+         JOIN products p ON p.id = ci.item_id
          WHERE ci.cart_id = ?`,
         [carts[0].id]
       );
@@ -111,6 +113,10 @@ router.post('/create-payment-intent', validateCreatePaymentIntent, async (req, r
           new Error('Le montant ne correspond pas au contenu du panier'),
           { statusCode: 400 }
         );
+      }
+      if (!['Arnas', 'Mezeria'].includes(pickupLocation)
+        && Number(shippingCost || 0) < computeShippingEuros(cartItems)) {
+        throw Object.assign(new Error('Frais de livraison incorrects'), { statusCode: 400 });
       }
     });
 
@@ -282,6 +288,9 @@ router.get('/get-payment-status', async (req, res) => {
 
     try {
       const paymentIntent = await getStripe().paymentIntents.retrieve(payment_intent);
+      if (paymentIntent.metadata?.userId !== req.user.id.toString()) {
+        return res.status(403).json({ error: 'Non autorisé', detail: 'Non autorisé' });
+      }
       console.log(`[PAYMENT-STATUS] Statut récupéré pi=${payment_intent}, status=${paymentIntent.status}`);
       res.json({
         status: paymentIntent.status
@@ -299,61 +308,6 @@ router.get('/get-payment-status', async (req, res) => {
       error: 'Erreur serveur',
       detail: 'Erreur lors de la récupération du statut'
     });
-  }
-});
-
-/**
- * POST /api/payment/save-shipping
- * Sauvegarde l'adresse en DB + met à jour les metadata Stripe avant confirmPayment.
- * Appelé par le frontend juste avant stripe.confirmPayment().
- */
-router.post('/save-shipping', async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { paymentIntentId, shippingInfo, shippingCost, pickupLocation } = req.body;
-
-    console.log(`[SAVE-SHIPPING] Début userId=${userId}, pi=${paymentIntentId || 'missing'}`);
-
-    if (!paymentIntentId || !paymentIntentId.startsWith('pi_')) {
-      return res.status(400).json({ error: 'Erreur', detail: 'paymentIntentId invalide' });
-    }
-
-    const sanitize = (str, max = 255) =>
-      str && typeof str === 'string' ? str.trim().substring(0, max) : '';
-
-    // L'adresse n'est plus sauvegardée automatiquement ici (évitait des doublons dans la
-    // table addresses). La sauvegarde se fait à la demande via checkout/init (case à cocher).
-
-    // --- Mise à jour metadata Stripe ---
-    try {
-      const stripeInstance = getStripe();
-      const metadata = { userId: userId.toString() };
-
-      if (shippingInfo) {
-        metadata.firstName  = sanitize(shippingInfo.firstName, 100);
-        metadata.lastName   = sanitize(shippingInfo.lastName, 100);
-        metadata.email      = sanitize(shippingInfo.email);
-        metadata.phone      = sanitize(shippingInfo.phone, 20);
-        metadata.address    = sanitize(shippingInfo.address, 500);
-        metadata.city       = sanitize(shippingInfo.city, 100);
-        metadata.postalCode = sanitize(shippingInfo.postalCode, 10);
-        metadata.country    = sanitize(shippingInfo.country, 100) || 'France';
-      }
-      if (shippingCost != null) metadata.shippingCost = shippingCost.toString();
-      if (pickupLocation === 'Arnas' || pickupLocation === 'Mezeria') {
-        metadata.pickupLocation = pickupLocation;
-      }
-
-      await stripeInstance.paymentIntents.update(paymentIntentId, { metadata });
-      console.log(`[SAVE-SHIPPING] ✅ Metadata Stripe mis à jour userId=${userId}, pi=${paymentIntentId}`);
-    } catch (stripeErr) {
-      console.error(`[SAVE-SHIPPING] ⚠️ Erreur update Stripe metadata userId=${userId}:`, stripeErr.message);
-    }
-
-    res.json({ success: true });
-  } catch (error) {
-    console.error('[SAVE-SHIPPING] Erreur:', error);
-    res.status(500).json({ error: 'Erreur serveur', detail: error.message });
   }
 });
 
@@ -411,17 +365,27 @@ router.post('/create-order', async (req, res) => {
     // COALESCE(NULLIF(ci.image,''), p.image) : récupère l'image depuis products si
     // le panier ne l'a pas stockée (images base64 strippées côté frontend pour éviter 413).
     const cartItems = await query(
-      `SELECT ci.item_id, ci.name, COALESCE(p.price, ci.price) as price,
+      `SELECT ci.item_id, ci.name, p.price as price,
               ci.quantity, COALESCE(NULLIF(ci.image, ''), p.image) as image,
               ci.volume, ci.fragrance, ci.weight_grams
        FROM cart_items ci
-       LEFT JOIN products p ON p.id = ci.item_id
+       JOIN products p ON p.id = ci.item_id
        WHERE ci.cart_id = ?`,
       [carts[0].id]
     );
     if (!cartItems || cartItems.length === 0) {
       console.error(`[CREATE-ORDER] Panier vide userId=${userId}, cartId=${carts[0].id}`);
       return res.status(400).json({ error: 'Panier vide' });
+    }
+
+    // Le panier a pu changer depuis le paiement : on ne livre que ce qui a été payé.
+    if (!paymentMatchesCart(paymentIntent, cartItems)) {
+      logger.error({ pi: paymentIntentId, userId, amount: paymentIntent.amount, currency: paymentIntent.currency },
+        '[CREATE-ORDER] Le montant payé ne correspond pas au panier — commande à vérifier à la main');
+      return res.status(409).json({
+        error: 'Paiement à vérifier',
+        detail: 'Le montant payé ne correspond pas au panier. Contactez-nous, votre paiement est bien enregistré.'
+      });
     }
 
     console.log(`[CREATE-ORDER] ${cartItems.length} article(s) userId=${userId}`);
@@ -598,11 +562,11 @@ router.post('/record-failed', async (req, res) => {
     let cartItems = [];
     if (carts && carts.length > 0) {
       cartItems = await query(
-        `SELECT ci.item_id, ci.name, COALESCE(p.price, ci.price) as price,
+        `SELECT ci.item_id, ci.name, p.price as price,
                 ci.quantity, COALESCE(NULLIF(ci.image, ''), p.image) as image,
                 ci.volume, ci.fragrance, ci.weight_grams
          FROM cart_items ci
-         LEFT JOIN products p ON p.id = ci.item_id
+         JOIN products p ON p.id = ci.item_id
          WHERE ci.cart_id = ?`,
         [carts[0].id]
       );
@@ -661,9 +625,9 @@ router.get('/checkout/resume', async (req, res) => {
     let cartItems = [];
     if (cartRows && cartRows.length > 0) {
       cartItems = await query(
-        `SELECT ci.item_id, ci.quantity, COALESCE(p.price, ci.price) AS unit_price
+        `SELECT ci.item_id, ci.quantity, p.price AS unit_price
          FROM cart_items ci
-         LEFT JOIN products p ON p.id = ci.item_id
+         JOIN products p ON p.id = ci.item_id
          WHERE ci.cart_id = ?`,
         [cartRows[0].id]
       );
@@ -786,7 +750,7 @@ router.get('/checkout/resume', async (req, res) => {
 router.post('/checkout/init', async (req, res) => {
   try {
     const userId = req.user.id;
-    const { shippingInfo, pickupLocation, shippingCost: clientShippingCost, saveAddress } = req.body;
+    const { shippingInfo, pickupLocation, saveAddress } = req.body;
 
     console.log(`[CHECKOUT-INIT] Début userId=${userId}, pickup=${pickupLocation || 'none'}`);
 
@@ -843,11 +807,11 @@ router.post('/checkout/init', async (req, res) => {
 
       const items = await conn.query(
         `SELECT ci.item_id, ci.name, ci.quantity,
-                COALESCE(p.price, ci.price) as unit_price,
+                p.price as unit_price,
                 COALESCE(NULLIF(ci.image, ''), p.image) as image,
                 ci.volume, ci.fragrance, ci.weight_grams
          FROM cart_items ci
-         LEFT JOIN products p ON p.id = ci.item_id
+         JOIN products p ON p.id = ci.item_id
          WHERE ci.cart_id = ?`,
         [cartId]
       );
@@ -858,14 +822,8 @@ router.post('/checkout/init', async (req, res) => {
     });
 
     // Calcul des montants côté serveur
-    const subtotalCents = cartItems.reduce((sum, item) =>
-      sum + Math.round(parseFloat(item.unit_price) * 100) * Number(item.quantity), 0
-    );
-    // Frais de port : fournis par le client (calcul distance/poids côté frontend),
-    // plafonnés à 50 € comme garde-fou anti-abus.
-    const shippingEuros = pickupLocation
-      ? 0
-      : Math.min(50, Math.max(0, parseFloat(clientShippingCost) || 0));
+    const subtotalCents = computeSubtotalCents(cartItems);
+    const shippingEuros = pickupLocation ? 0 : computeShippingEuros(cartItems);
     const shippingCents = Math.round(shippingEuros * 100);
     const totalCents = subtotalCents + shippingCents;
 
@@ -1066,110 +1024,10 @@ router.post('/confirm-order', async (req, res) => {
       return res.status(400).json({ error: 'Paiement non confirmé', status: paymentIntent.status });
     }
 
-    // Confirmer la commande : PENDING → PAID + décrément du stock dans la MÊME transaction.
-    // Idempotent : grâce au WHERE status='pending', un seul appel passe ; donc le stock
-    // n'est décrémenté qu'une seule fois par commande (pas de double-décrément en cas
-    // d'appel concurrent webhook + redirect).
-    let confirmed = false;
-    let decrementedCount = 0;
-    await transaction(async (conn) => {
-      const upd = await conn.query(
-        "UPDATE orders SET status = 'paid', payment_status = 'succeeded', updated_at = NOW() WHERE id = ? AND status = 'pending'",
-        [order.id]
-      );
-      if (upd.affectedRows === 0) return; // déjà traité — on sort sans rien faire
-      confirmed = true;
-
-      // Décrément du stock pour chaque article lié à un produit existant
-      const items = await conn.query(
-        'SELECT product_id, quantity FROM order_items WHERE order_id = ? AND product_id IS NOT NULL',
-        [order.id]
-      );
-      for (const it of items || []) {
-        await conn.query(
-          'UPDATE products SET stock = stock - ?, updated_at = NOW() WHERE id = ?',
-          [Number(it.quantity), Number(it.product_id)]
-        );
-      }
-      decrementedCount = items?.length || 0;
-    });
-
-    if (!confirmed) {
-      // Déjà traité (webhook concurrent ou double-appel) — on n'a rien décrémenté
-      console.log(`[CONFIRM-ORDER] Aucune ligne mise à jour (déjà traitée) orderId=${order.id}`);
+    if (!await confirmPaidOrder(order, paymentIntent)) {
+      // Déjà traité (webhook plus rapide ou double appel)
       return res.json({ success: true, orderId: order.id, alreadyConfirmed: true });
     }
-    console.log(`📦 [CONFIRM-ORDER] Stock décrémenté pour ${decrementedCount} produit(s) orderId=${order.id}`);
-
-    // Vider le panier
-    try {
-      const carts = await query('SELECT id FROM carts WHERE user_id = ?', [userId]);
-      if (carts && carts.length > 0) {
-        await query('DELETE FROM cart_items WHERE cart_id = ?', [carts[0].id]);
-      }
-    } catch (cartErr) {
-      console.error(`[CONFIRM-ORDER] ⚠️ Erreur vider panier userId=${userId}:`, cartErr.message);
-    }
-
-    // Récupérer les items pour l'email
-    let orderItems = [];
-    try {
-      orderItems = await query(
-        `SELECT oi.name, COALESCE(p.price, oi.price) as price, oi.quantity,
-                COALESCE(NULLIF(oi.image,''), p.image) as image
-         FROM order_items oi
-         LEFT JOIN products p ON p.id = oi.product_id
-         WHERE oi.order_id = ?`,
-        [order.id]
-      );
-    } catch (itemsErr) {
-      console.error(`[CONFIRM-ORDER] ⚠️ Erreur récupération order_items:`, itemsErr.message);
-    }
-
-    const totalAmount  = paymentIntent.amount / 100;
-    const shippingCost = parseFloat(paymentIntent.metadata?.shippingCost || '0');
-    // shipping_address peut arriver soit comme string (TEXT) soit comme objet déjà
-    // parsé (colonne JSON MariaDB). On gère les deux cas — c'est pour ça que l'admin
-    // affichait l'adresse mais que les emails recevaient `{}` (JSON.parse(object) plante).
-    let shippingAddress = {};
-    const rawShipping = order.shipping_address;
-    if (rawShipping) {
-      if (typeof rawShipping === 'string') {
-        try { shippingAddress = JSON.parse(rawShipping); } catch (_) { /* string illisible */ }
-      } else if (typeof rawShipping === 'object') {
-        shippingAddress = rawShipping;
-      }
-    }
-
-    // Envoi emails (non-bloquant)
-    query('SELECT first_name, last_name, email, phone FROM users WHERE id = ?', [userId])
-      .then(async users => {
-        if (!users || users.length === 0) return;
-        const user = users[0];
-        try {
-          await sendOrderConfirmationEmail(user.email, {
-            firstName: user.first_name,
-            lastName:  user.last_name,
-            orderNumber: paymentIntentId,
-            orderDate:   new Date().toISOString(),
-            items: orderItems.map(i => ({ name: i.name, price: parseFloat(i.price), quantity: i.quantity, image: i.image })),
-            totalAmount, shippingCost, shippingAddress
-          });
-          await sendNewOrderNotificationEmail({
-            orderNumber:   paymentIntentId,
-            customerName:  `${user.first_name} ${user.last_name}`,
-            customerEmail: user.email,
-            customerPhone: user.phone,
-            items: orderItems.map(i => ({ name: i.name, price: parseFloat(i.price), quantity: i.quantity })),
-            totalAmount, shippingCost, shippingAddress,
-            paymentMethod: 'Stripe'
-          });
-          console.log(`📧 [CONFIRM-ORDER] Emails envoyés userId=${userId}, orderId=${order.id}`);
-        } catch (emailErr) {
-          console.error(`[CONFIRM-ORDER] ⚠️ Erreur envoi emails orderId=${order.id}:`, emailErr.message);
-        }
-      })
-      .catch(err => console.error(`[CONFIRM-ORDER] ⚠️ Erreur récupération user:`, err.message));
 
     console.log(`✅ [CONFIRM-ORDER] Commande confirmée orderId=${order.id}, userId=${userId}, pi=${paymentIntentId}`);
     res.json({ success: true, orderId: order.id });

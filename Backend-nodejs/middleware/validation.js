@@ -232,7 +232,7 @@ export const validateCreatePaymentIntent = [
   
   body('currency')
     .optional()
-    .isIn(['eur', 'usd']).withMessage('La devise doit être EUR ou USD'),
+    .equals('eur').withMessage('La devise doit être EUR'),
   
   body('shippingCost')
     .optional()

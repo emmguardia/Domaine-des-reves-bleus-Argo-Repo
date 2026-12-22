@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useAuth } from './AuthContext';
 import axios from 'axios';
-import { sendOrderConfirmationEmail } from '../services/emailService';
 import { calculateShippingCost, calculateShippingCostFallback, validateDeliveryAddress, type ShippingCalculation } from '../services/shippingService';
 import { getApiUrl } from '../utils/security';
 import { secureStorage } from '../utils/security';
@@ -22,7 +21,6 @@ interface CartContextType {
   removeFromCart: (itemId: number, volume?: string | null) => void;
   updateQuantity: (itemId: number, quantity: number, volume?: string | null) => void;
   clearCart: () => void;
-  sendOrderConfirmation: (orderData: { orderNumber?: string; shippingAddress?: string }) => Promise<boolean>;
   cartCount: number;
   cartSubtotal: number;
   shippingCost: number;
@@ -37,11 +35,6 @@ interface CartContextType {
   pickupLocation: 'Arnas' | 'Mezeria' | null;
   setPickupLocation: (v: 'Arnas' | 'Mezeria' | null) => void;
 }
-// `Date.now()` est impur : l'isoler hors du composant évite que le compilateur
-// React ne le voie comme une lecture d'horloge pendant le rendu. Ce numéro n'est
-// qu'un repli — le vrai numéro de commande vient du backend.
-const fallbackOrderNumber = () => `CMD-${Date.now()}`;
-
 const CartContext = createContext<CartContextType | undefined>(undefined);
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
@@ -306,29 +299,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsCalculatingShipping(false);
     }
   };
-  const sendOrderConfirmation = async (orderData: { orderNumber?: string; shippingAddress?: string }): Promise<boolean> => {
-    if (!user) return false;
-    try {
-      // Le backend envoie déjà l'email via le webhook Stripe
-      // Cette fonction est conservée comme backup ou pour les cas où le webhook échoue
-      const success = await sendOrderConfirmationEmail({
-        to_email: user.email,
-        to_name: `${user.firstName} ${user.lastName}`,
-        order_number: orderData.orderNumber || fallbackOrderNumber(),
-        order_items: JSON.stringify(cartItems.map(item => ({
-          name: item.name,
-          quantity: item.quantity,
-          price: item.price
-        }))),
-        order_total: cartTotal.toFixed(2),
-        shipping_address: orderData.shippingAddress || 'Adresse non spécifiée'
-      });
-      return success;
-    } catch (error) {
-      console.error('Erreur lors de l\'envoi de la confirmation de commande:', error);
-      return false;
-    }
-  };
   // Ces cinq totaux sont des nombres : un useMemo ne stabilise aucune référence
   // et empêchait le compilateur React d'optimiser le provider (« existing
   // memoization could not be preserved »). Calcul direct, c'est moins cher.
@@ -349,7 +319,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         removeFromCart,
         updateQuantity,
         clearCart,
-        sendOrderConfirmation,
         cartCount,
         cartSubtotal,
         shippingCost,

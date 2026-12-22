@@ -6,6 +6,8 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import pool, { query, transaction } from './config/database.js';
 import { getStripe } from './config/stripe.js';
+import { paymentMatchesCart } from './utils/pricing.js';
+import { confirmPaidOrder } from './utils/orders.js';
 import logger from './config/logger.js';
 import { register, ordersTotal, webhookEventsTotal } from './config/metrics.js';
 import { httpLogger, prometheusMiddleware } from './middleware/requestLogger.js';
@@ -57,6 +59,10 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
+// Stripe signe le corps brut : il doit être lu AVANT le parseur JSON global,
+// sinon la signature est toujours refusée.
+app.use('/api/webhook', express.raw({ type: 'application/json' }));
+
 app.use(express.json({
   limit: '100kb', // 10 MB était un vecteur DoS (body inflation attack)
 }));
@@ -101,10 +107,8 @@ app.get('/api/metrics', async (req, res) => {
   }
 });
 
-// Le webhook Stripe utilise express.raw() — corps brut nécessaire pour la validation
-// de signature. Ce middleware est déclaré ICI (avant express.json global) pour
-// intercepter /api/webhook avant que le JSON parser ne consomme le body.
-app.post('/api/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+// Webhook Stripe — le corps brut est lu par express.raw(), monté plus haut avant express.json.
+app.post('/api/webhook', async (req, res) => {
   const sig = req.headers['stripe-signature'];
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 
@@ -140,13 +144,16 @@ app.post('/api/webhook', express.raw({ type: 'application/json' }), async (req, 
 
     try {
       const existingOrders = await query(
-        'SELECT id FROM orders WHERE payment_intent_id = ?',
+        'SELECT id, user_id, status, shipping_address FROM orders WHERE payment_intent_id = ?',
         [paymentIntentId]
       );
 
       if (existingOrders && existingOrders.length > 0) {
-        logger.warn({ pi: paymentIntentId, orderId: existingOrders[0].id }, '[WEBHOOK] Commande déjà existante, skip');
-        webhookEventsTotal.inc({ event_type: event.type, result: 'duplicate' });
+        // Cas normal : la commande a été créée « en attente » avant le paiement.
+        const confirmed = await confirmPaidOrder(existingOrders[0], paymentIntent);
+        logger.info({ pi: paymentIntentId, orderId: existingOrders[0].id, confirmed }, '[WEBHOOK] Commande existante');
+        if (confirmed) ordersTotal.inc({ status: 'paid' });
+        webhookEventsTotal.inc({ event_type: event.type, result: confirmed ? 'success' : 'duplicate' });
         return res.json({ received: true });
       }
 
@@ -171,17 +178,23 @@ app.post('/api/webhook', express.raw({ type: 'application/json' }), async (req, 
       // Récupérer les articles avec les vrais prix depuis la table products (anti-fraude).
       // COALESCE(NULLIF(ci.image,''), p.image) : image depuis products si cart ne l'a pas.
       const cartItems = await query(
-        `SELECT ci.item_id, ci.name, COALESCE(p.price, ci.price) as price,
+        `SELECT ci.item_id, ci.name, p.price,
                 ci.quantity, COALESCE(NULLIF(ci.image, ''), p.image) as image,
                 ci.volume, ci.fragrance, ci.weight_grams
          FROM cart_items ci
-         LEFT JOIN products p ON p.id = ci.item_id
+         JOIN products p ON p.id = ci.item_id
          WHERE ci.cart_id = ?`,
         [cart.id]
       );
 
       if (!cartItems || cartItems.length === 0) {
         console.error(`❌ [WEBHOOK] Panier vide userId=${userId}, cartId=${cart.id}, pi=${paymentIntentId}`);
+        return res.json({ received: true });
+      }
+
+      if (!paymentMatchesCart(paymentIntent, cartItems)) {
+        logger.error({ pi: paymentIntentId, userId, amount: paymentIntent.amount },
+          '[WEBHOOK] Le montant payé ne correspond pas au panier — commande à vérifier à la main');
         return res.json({ received: true });
       }
 
@@ -322,6 +335,7 @@ app.post('/api/webhook', express.raw({ type: 'application/json' }), async (req, 
     } catch (error) {
       logger.error({ pi: paymentIntentId, err: error }, '[WEBHOOK] Erreur traitement payment_intent.succeeded');
       webhookEventsTotal.inc({ event_type: event.type, result: 'error' });
+      return res.status(500).json({ error: 'Erreur de traitement' }); // Stripe réessaiera
     }
   }
 

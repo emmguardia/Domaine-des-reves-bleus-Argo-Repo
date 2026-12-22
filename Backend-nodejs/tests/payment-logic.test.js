@@ -38,7 +38,7 @@ beforeEach(() => {
 describe('POST /api/payment/create-payment-intent — anti-fraude montant', () => {
   it('accepte un montant = total du panier et renvoie un clientSecret', async () => {
     const res = await request(app).post('/api/payment/create-payment-intent')
-      .set('Authorization', bearer()).send({ amount: 2000 });
+      .set('Authorization', bearer()).send({ amount: 2000, pickupLocation: 'Arnas' });
     expect(res.status).toBe(200);
     expect(res.body.clientSecret).toBe('cs_test_123');
     expect(stripeCreate).toHaveBeenCalledOnce();
@@ -47,6 +47,13 @@ describe('POST /api/payment/create-payment-intent — anti-fraude montant', () =
   it('refuse (400) un montant qui ne correspond pas au panier — sans appeler Stripe', async () => {
     const res = await request(app).post('/api/payment/create-payment-intent')
       .set('Authorization', bearer()).send({ amount: 5000 });
+    expect(res.status).toBe(400);
+    expect(stripeCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuse (400) une livraison sans frais de port', async () => {
+    const res = await request(app).post('/api/payment/create-payment-intent')
+      .set('Authorization', bearer()).send({ amount: 2000 });
     expect(res.status).toBe(400);
     expect(stripeCreate).not.toHaveBeenCalled();
   });
