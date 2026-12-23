@@ -334,10 +334,13 @@ router.post('/create-order', async (req, res) => {
 
     // Vérification doublon
     const existing = await query(
-      'SELECT id, status FROM orders WHERE payment_intent_id = ?',
+      'SELECT id, status, user_id FROM orders WHERE payment_intent_id = ?',
       [paymentIntentId]
     );
     if (existing && existing.length > 0) {
+      if (Number(existing[0].user_id) !== Number(userId)) {
+        return res.status(403).json({ error: 'Non autorisé' });
+      }
       console.log(`[CREATE-ORDER] Commande déjà existante orderId=${existing[0].id}, pi=${paymentIntentId}`);
       return res.json({ success: true, orderId: existing[0].id, alreadyExists: true });
     }
@@ -526,10 +529,13 @@ router.post('/record-failed', async (req, res) => {
 
     // Déjà enregistré ?
     const existing = await query(
-      'SELECT id FROM orders WHERE payment_intent_id = ?',
+      'SELECT id, user_id FROM orders WHERE payment_intent_id = ?',
       [paymentIntentId]
     );
     if (existing && existing.length > 0) {
+      if (Number(existing[0].user_id) !== Number(userId)) {
+        return res.status(403).json({ error: 'Non autorisé' });
+      }
       return res.json({ success: true, orderId: existing[0].id, alreadyExists: true });
     }
 

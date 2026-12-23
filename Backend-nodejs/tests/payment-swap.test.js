@@ -66,6 +66,14 @@ describe('commande et paiement', () => {
     const r = await request(app).get('/api/user').set('Authorization', `Bearer ${generateToken(1, false, { type: 'password-reset', resetToken: 'x' })}`);
     expect(r.status).toBe(401);
   });
+  it.each(['create-order', 'record-failed'])('%s ne donne pas le numéro de commande d’un autre client', async (route) => {
+    h.orders.push({ id: 42, user_id: 2, payment_intent_id: 'pi_b', status: 'pending', payment_status: 'pending' });
+    const r = await post(`/api/payment/${route}`, { paymentIntentId: 'pi_b' });
+    expect(r.status).toBe(403);
+    expect(r.body.orderId).toBeUndefined();
+    h.orders[0].user_id = 1;
+    expect((await post(`/api/payment/${route}`, { paymentIntentId: 'pi_b' })).body.orderId).toBe(42);
+  });
   it('le parcours normal passe', async () => {
     await post('/api/cart', { items: [L(1, 2)] });
     const i = await post('/api/payment/checkout/init', { pickupLocation: 'Arnas' });
