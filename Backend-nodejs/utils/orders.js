@@ -1,6 +1,7 @@
 import { query, transaction } from '../config/database.js';
 import logger from '../config/logger.js';
 import { sendOrderConfirmationEmail, sendNewOrderNotificationEmail } from './email.js';
+import { paymentMatchesCart } from './pricing.js';
 
 const parseAddress = (raw) => {
   if (typeof raw !== 'string') return raw || {}; // colonne JSON : déjà un objet
@@ -13,10 +14,22 @@ const parseAddress = (raw) => {
  * Une commande annulée ou en échec est reprise aussi : le client a bien été débité.
  *
  * @returns {Promise<boolean>} false si la commande était déjà traitée
+ * @throws statusCode 409 si le montant payé ne couvre pas les articles de la commande
  */
 export async function confirmPaidOrder(order, paymentIntent) {
   let confirmed = false;
   await transaction(async (conn) => {
+    // Les articles de la commande doivent être exactement ceux qui ont été payés.
+    const items = await conn.query(
+      'SELECT product_id, quantity, price FROM order_items WHERE order_id = ?',
+      [order.id]
+    );
+    if (!paymentMatchesCart(paymentIntent, items || [])) {
+      logger.error({ pi: paymentIntent.id, orderId: order.id, amount: paymentIntent.amount },
+        '[ORDER] Le montant payé ne correspond pas à la commande — à vérifier à la main');
+      throw Object.assign(new Error('Le montant payé ne correspond pas à la commande'), { statusCode: 409 });
+    }
+
     const upd = await conn.query(
       `UPDATE orders SET status = 'paid', payment_status = 'succeeded', updated_at = NOW()
        WHERE id = ? AND status IN ('pending', 'failed', 'cancelled')
@@ -26,11 +39,8 @@ export async function confirmPaidOrder(order, paymentIntent) {
     if (upd.affectedRows === 0) return;
     confirmed = true;
 
-    const items = await conn.query(
-      'SELECT product_id, quantity FROM order_items WHERE order_id = ? AND product_id IS NOT NULL',
-      [order.id]
-    );
-    for (const it of items || []) {
+    for (const it of items) {
+      if (it.product_id == null) continue;
       await conn.query(
         'UPDATE products SET stock = stock - ?, updated_at = NOW() WHERE id = ?',
         [Number(it.quantity), Number(it.product_id)]

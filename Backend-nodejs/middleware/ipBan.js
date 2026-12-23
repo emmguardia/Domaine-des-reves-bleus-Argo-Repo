@@ -1,3 +1,5 @@
+import { clientIp as getClientIP } from '../config/security.js';
+
 /**
  * Middleware de ban IP pour sécuriser le panel admin
  * Ban automatique après 3 tentatives échouées
@@ -13,17 +15,6 @@ const BAN_DURATION_MS = 60 * 60 * 1000; // 1 heure
 const MAX_ATTEMPTS = 3;
 // Fenêtre de temps pour compter les tentatives (15 minutes)
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
-
-/**
- * Récupère l'IP réelle du client
- */
-const getClientIP = (req) => {
-  return req.ip || 
-         req.headers['x-forwarded-for']?.split(',')[0]?.trim() || 
-         req.headers['x-real-ip'] || 
-         req.connection?.remoteAddress || 
-         'unknown';
-};
 
 /**
  * Vérifie si une IP est bannie

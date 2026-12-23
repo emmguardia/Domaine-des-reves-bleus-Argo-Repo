@@ -138,11 +138,11 @@ router.post('/', validateCartItem, async (req, res) => {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             cartId,
-            item.id,
+            Number(item.id),
             line.name,
             line.price,
-            item.quantity,
-            item.image,
+            Number(item.quantity),
+            '', // image : toujours celle du catalogue
             line.volume,
             line.weightGrams,
             line.fragrance

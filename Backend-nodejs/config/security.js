@@ -1,7 +1,13 @@
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import helmet from 'helmet';
 import hpp from 'hpp';
 import { timingSafeEqual } from 'crypto';
+
+/**
+ * IP du visiteur. Le site passe par le tunnel Cloudflare : req.ip est celle du proxy, la même
+ * pour tout le monde. La vraie est dans CF-Connecting-IP, que Cloudflare écrase toujours.
+ */
+export const clientIp = (req) => req.headers['cf-connecting-ip'] || req.ip || 'unknown';
 
 export const createRateLimiter = (windowMs, max, message) => {
   return rateLimit({
@@ -10,6 +16,7 @@ export const createRateLimiter = (windowMs, max, message) => {
     message: message || 'Trop de requêtes depuis cette IP, veuillez réessayer plus tard.',
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
     skip: (req) => {
       return req.path === '/api/health';
     }

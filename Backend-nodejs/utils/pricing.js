@@ -30,6 +30,15 @@ export function paymentMatchesCart(paymentIntent, items) {
     && Math.abs(paymentIntent.amount - subtotalCents(items) - shipping) <= 1;
 }
 
+/** Noms des articles demandés au-delà du stock (un stock non renseigné n'est pas contrôlé). */
+export function outOfStock(items) {
+  const wanted = new Map();
+  for (const i of items) wanted.set(String(i.item_id), (wanted.get(String(i.item_id)) || 0) + Number(i.quantity));
+  return [...new Set(items
+    .filter(i => i.stock != null && wanted.get(String(i.item_id)) > Number(i.stock))
+    .map(i => i.name))];
+}
+
 const parseOptions = (value) => {
   try {
     return (typeof value === 'string' ? JSON.parse(value) : value) || {};

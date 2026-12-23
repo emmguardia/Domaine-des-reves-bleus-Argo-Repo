@@ -333,6 +333,10 @@ app.post('/api/webhook', async (req, res) => {
       ordersTotal.inc({ status: 'paid' });
       webhookEventsTotal.inc({ event_type: event.type, result: 'success' });
     } catch (error) {
+      if (error.statusCode === 409) { // déjà journalisé ; réessayer n'y changerait rien
+        webhookEventsTotal.inc({ event_type: event.type, result: 'mismatch' });
+        return res.json({ received: true });
+      }
       logger.error({ pi: paymentIntentId, err: error }, '[WEBHOOK] Erreur traitement payment_intent.succeeded');
       webhookEventsTotal.inc({ event_type: event.type, result: 'error' });
       return res.status(500).json({ error: 'Erreur de traitement' }); // Stripe réessaiera

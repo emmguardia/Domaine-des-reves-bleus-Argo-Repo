@@ -7,7 +7,7 @@ import { sendOrderConfirmationEmail, sendNewOrderNotificationEmail } from '../ut
 import { getStripe } from '../config/stripe.js';
 import logger from '../config/logger.js';
 import { confirmPaidOrder } from '../utils/orders.js';
-import { paymentMatchesCart, shippingEuros as computeShippingEuros, subtotalCents as computeSubtotalCents } from '../utils/pricing.js';
+import { outOfStock, paymentMatchesCart, shippingEuros as computeShippingEuros, subtotalCents as computeSubtotalCents } from '../utils/pricing.js';
 
 const router = express.Router();
 
@@ -92,7 +92,7 @@ router.post('/create-payment-intent', validateCreatePaymentIntent, async (req, r
 
       const items = await conn.query(
         `SELECT ci.item_id, ci.name, ci.quantity,
-                p.price as unit_price,
+                p.price as unit_price, p.stock,
                 ci.volume, ci.fragrance, ci.weight_grams
          FROM cart_items ci
          JOIN products p ON p.id = ci.item_id
@@ -101,6 +101,10 @@ router.post('/create-payment-intent', validateCreatePaymentIntent, async (req, r
       );
       if (!items || items.length === 0) {
         throw Object.assign(new Error('Panier vide'), { statusCode: 400 });
+      }
+      const missing = outOfStock(items);
+      if (missing.length > 0) {
+        throw Object.assign(new Error(`Stock insuffisant pour : ${missing.join(', ')}`), { statusCode: 409 });
       }
       cartItems = items;
 
@@ -206,7 +210,7 @@ router.post('/create-payment-intent', validateCreatePaymentIntent, async (req, r
       console.error(`[PAYMENT-INTENT] Erreur Stripe userId=${userId}:`, stripeError);
       return res.status(500).json({
         error: 'Erreur serveur',
-        detail: `Erreur lors de la création de l'intention de paiement: ${stripeError.message}`
+        detail: 'Erreur lors de la création de l\'intention de paiement'
       });
     }
   } catch (error) {
@@ -257,7 +261,7 @@ router.post('/confirm-payment', async (req, res) => {
       console.error(`[PAYMENT-CONFIRM] Erreur Stripe userId=${userId}, pi=${paymentIntentId}:`, stripeError);
       return res.status(500).json({
         error: 'Erreur serveur',
-        detail: `Erreur lors de la confirmation du paiement: ${stripeError.message}`
+        detail: 'Erreur lors de la confirmation du paiement'
       });
     }
   } catch (error) {
@@ -299,7 +303,7 @@ router.get('/get-payment-status', async (req, res) => {
       console.error(`[PAYMENT-STATUS] Erreur Stripe pi=${payment_intent}:`, stripeError);
       return res.status(500).json({
         error: 'Erreur serveur',
-        detail: stripeError.message
+        detail: 'Erreur lors de la récupération du statut'
       });
     }
   } catch (error) {
@@ -500,7 +504,7 @@ router.post('/create-order', async (req, res) => {
       } catch {}
     }
     console.error('[CREATE-ORDER] Erreur:', error);
-    res.status(500).json({ error: 'Erreur serveur', detail: error.message });
+    res.status(500).json({ error: 'Erreur serveur', detail: 'Erreur lors du traitement de la commande' });
   }
 });
 
@@ -572,6 +576,9 @@ router.post('/record-failed', async (req, res) => {
       );
     }
 
+    // Panier modifié depuis la création du paiement : ces articles ne sont pas ceux à payer.
+    if (!paymentMatchesCart(paymentIntent, cartItems)) cartItems = [];
+
     const totalAmount = (paymentIntent.amount / 100).toFixed(2);
 
     let orderId;
@@ -604,7 +611,7 @@ router.post('/record-failed', async (req, res) => {
     res.json({ success: true, orderId });
   } catch (error) {
     console.error('[RECORD-FAILED] Erreur:', error.message);
-    res.status(500).json({ error: 'Erreur serveur', detail: error.message });
+    res.status(500).json({ error: 'Erreur serveur', detail: 'Erreur lors du traitement de la commande' });
   }
 });
 
@@ -807,7 +814,7 @@ router.post('/checkout/init', async (req, res) => {
 
       const items = await conn.query(
         `SELECT ci.item_id, ci.name, ci.quantity,
-                p.price as unit_price,
+                p.price as unit_price, p.stock,
                 COALESCE(NULLIF(ci.image, ''), p.image) as image,
                 ci.volume, ci.fragrance, ci.weight_grams
          FROM cart_items ci
@@ -817,6 +824,10 @@ router.post('/checkout/init', async (req, res) => {
       );
       if (!items || items.length === 0) {
         throw Object.assign(new Error('Panier vide'), { statusCode: 400 });
+      }
+      const missing = outOfStock(items);
+      if (missing.length > 0) {
+        throw Object.assign(new Error(`Stock insuffisant pour : ${missing.join(', ')}`), { statusCode: 409 });
       }
       cartItems = items;
     });
@@ -958,7 +969,7 @@ router.post('/checkout/init', async (req, res) => {
     }
 
     console.error('[CHECKOUT-INIT] Erreur:', error);
-    res.status(500).json({ error: 'Erreur serveur', detail: error.message });
+    res.status(500).json({ error: 'Erreur serveur', detail: 'Erreur lors du traitement de la commande' });
   }
 });
 
@@ -1033,8 +1044,14 @@ router.post('/confirm-order', async (req, res) => {
     res.json({ success: true, orderId: order.id });
 
   } catch (error) {
+    if (error.statusCode === 409) {
+      return res.status(409).json({
+        error: 'Paiement à vérifier',
+        detail: 'Le montant payé ne correspond pas à la commande. Contactez-nous, votre paiement est bien enregistré.'
+      });
+    }
     console.error('[CONFIRM-ORDER] Erreur:', error);
-    res.status(500).json({ error: 'Erreur serveur', detail: error.message });
+    res.status(500).json({ error: 'Erreur serveur', detail: 'Erreur lors du traitement de la commande' });
   }
 });
 

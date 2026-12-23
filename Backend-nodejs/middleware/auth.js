@@ -43,7 +43,8 @@ export const verifyToken = async (req, res, next) => {
       });
     }
 
-    const userId = decoded.id;
+    // Un jeton « mot de passe oublié » (lien envoyé par email) n'ouvre pas de session.
+    const userId = decoded.type ? null : decoded.id;
     if (!userId) {
       return res.status(401).json({
         error: 'Non autorisé',
