@@ -12,6 +12,7 @@ import Footer from './components/Footer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { trackPageView } from './utils/analytics';
 import SEO from './components/SEO';
+import NotFound from './pages/NotFound';
 import { useAuth } from './context/AuthContext';
 const Checkout = lazy(() => import('./pages/Checkout'));
 const OrderConfirmation = lazy(() => import('./pages/OrderConfirmation'));
@@ -67,6 +68,7 @@ function AppContent() {
               <Route path="/admin-panel" element={<AdminLogin />} />
               <Route path="/admin-panel/reset-password" element={<AdminResetPassword />} />
               <Route path="/admin-panel/*" element={<AdminPanel />} />
+              <Route path="*" element={<NotFound />} />
           </Routes>
         </Suspense>
       </main>

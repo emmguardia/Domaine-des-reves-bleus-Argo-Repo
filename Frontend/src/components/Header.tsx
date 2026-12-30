@@ -175,7 +175,7 @@ const Header: React.FC = () => {
               >
                 Contact
               </Link>
-              {isLoggedIn && user ? (
+              {user ? (
                 <>
                   <div className="border-t border-gray-200 my-2"></div>
                   <div className="px-4 py-2 text-sm text-gray-500">Bonjour, {user.firstName}</div>

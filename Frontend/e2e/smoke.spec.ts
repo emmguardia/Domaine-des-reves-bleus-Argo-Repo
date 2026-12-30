@@ -43,3 +43,17 @@ test('la page de réinitialisation admin refuse un lien sans token', async ({ pa
   await page.goto('/admin-panel/reset-password');
   await expect(page.getByText('Lien invalide')).toBeVisible();
 });
+
+// Le menu téléphone faisait planter tout le site (variable inexistante).
+test('le menu téléphone s’ouvre sans crash', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Menu' }).click();
+  await expect(page.getByText('Une erreur est survenue')).toHaveCount(0);
+  await expect(page.locator('a[href="/services"]:visible').first()).toBeVisible();
+});
+
+test('une page inconnue affiche « Page introuvable »', async ({ page }) => {
+  await page.goto('/nexiste-pas');
+  await expect(page.getByRole('heading', { name: 'Page introuvable' })).toBeVisible();
+});

@@ -1,0 +1,35 @@
+{
+  "siteUrl": "https://domainedesrevesbleus.eu",
+  "siteName": "Domaine des Rêves Bleus",
+  "ogImage": "https://domainedesrevesbleus.eu/images/groomer.jpg",
+  "routes": {
+    "/": {
+      "title": "Toilettage canin à Mézériat (Ain) | Domaine des Rêves Bleus",
+      "description": "Laurence Melozay, toiletteuse professionnelle à Mézériat (01), spécialisée en épilation cocker depuis 2017. Toilettage sur rendez-vous et produits de soin."
+    },
+    "/products": {
+      "title": "Produits de toilettage pour chiens | Domaine des Rêves Bleus",
+      "description": "Shampoings, après-shampoings, cardes, peignes et accessoires de toilettage pour chiens, choisis par Laurence Melozay, toiletteuse professionnelle."
+    },
+    "/services": {
+      "title": "Épilation cocker et tarifs | Domaine des Rêves Bleus",
+      "description": "Épilation spécialisée du cocker, bain, brushing, griffes et oreilles : prestations, durées et tarifs du salon de toilettage de Laurence Melozay à Mézériat (Ain)."
+    },
+    "/contact": {
+      "title": "Rendez-vous à Mézériat (01) | Domaine des Rêves Bleus",
+      "description": "Prenez rendez-vous pour le toilettage de votre chien : route de Mâcon, 01660 Mézériat. Adresse, horaires d'ouverture et formulaire de contact."
+    },
+    "/mentions-legales": {
+      "title": "Mentions légales | Domaine des Rêves Bleus",
+      "description": "Mentions légales du site Domaine des Rêves Bleus, salon de toilettage professionnel pour chiens."
+    },
+    "/cgv": {
+      "title": "Conditions générales de vente | Domaine des Rêves Bleus",
+      "description": "Conditions générales de vente des services et produits de toilettage canin du Domaine des Rêves Bleus."
+    },
+    "/politique-de-confidentialite": {
+      "title": "Politique de confidentialité | Domaine des Rêves Bleus",
+      "description": "Politique de confidentialité et protection des données personnelles du site Domaine des Rêves Bleus."
+    }
+  }
+}

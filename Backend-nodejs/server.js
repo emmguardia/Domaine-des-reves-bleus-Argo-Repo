@@ -439,8 +439,8 @@ app.use('/api/email', publicRateLimiter, emailRouter);
 // Route /api/get-payment-status supprimée (IDOR — publique sans auth).
 // Utiliser /api/payment/get-payment-status qui est protégée par verifyToken.
 
-// Sitemap dynamique — inclut les pages statiques + toutes les pages produits actives
-// depuis la DB. Le lastmod utilise la vraie date de mise à jour du produit.
+// Sitemap : uniquement les pages qui existent. Il n'y a pas de page par produit,
+// tout le catalogue est sur /products (dont la date suit le dernier produit modifié).
 app.get('/sitemap.xml', publicRateLimiter, async (req, res) => {
   const BASE = 'https://domainedesrevesbleus.eu';
   const staticPages = [
@@ -453,32 +453,28 @@ app.get('/sitemap.xml', publicRateLimiter, async (req, res) => {
     { loc: '/politique-de-confidentialite',changefreq: 'yearly',  priority: '0.3', lastmod: null },
   ];
 
-  let products = [];
+  let lastProductUpdate = null;
   try {
-    products = await query(
-      'SELECT id, updated_at FROM products WHERE (is_placeholder = 0 OR is_placeholder IS NULL) ORDER BY id ASC'
+    const rows = await query(
+      'SELECT MAX(updated_at) AS lastmod FROM products WHERE (is_placeholder = 0 OR is_placeholder IS NULL)'
     );
+    lastProductUpdate = rows[0]?.lastmod ?? null;
   } catch {
-    // En cas d'erreur DB, on génère quand même le sitemap statique
+    // En cas d'erreur DB, on génère quand même le sitemap, sans date
   }
-
-  const toIso = (d) => d ? new Date(d).toISOString() : new Date().toISOString();
+  staticPages.find((p) => p.loc === '/products').lastmod = lastProductUpdate;
 
   const urlEntry = ({ loc, changefreq, priority, lastmod }) => `
   <url>
-    <loc>${BASE}${loc}</loc>
-    <lastmod>${toIso(lastmod)}</lastmod>
+    <loc>${BASE}${loc}</loc>${lastmod ? `
+    <lastmod>${new Date(lastmod).toISOString()}</lastmod>` : ''}
     <changefreq>${changefreq}</changefreq>
     <priority>${priority}</priority>
   </url>`;
 
-  const productEntries = products.map(p =>
-    urlEntry({ loc: `/products/${p.id}`, changefreq: 'weekly', priority: '0.8', lastmod: p.updated_at })
-  ).join('');
-
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${staticPages.map(urlEntry).join('')}${productEntries}
+${staticPages.map(urlEntry).join('')}
 </urlset>`;
 
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
@@ -487,25 +483,10 @@ ${staticPages.map(urlEntry).join('')}${productEntries}
 });
 
 app.get('/robots.txt', (req, res) => {
+  // Les pages privées ne sont pas listées ici : elles portent un noindex, que
+  // Google ne peut lire que s'il a le droit de les ouvrir.
   const robots = `User-agent: *
 Allow: /
-Allow: /products
-Allow: /services
-Allow: /contact
-Allow: /mentions-legales
-Allow: /cgv
-Allow: /politique-de-confidentialite
-Allow: /login
-Allow: /sitemap.xml
-Allow: /robots.txt
-
-Disallow: /register
-Disallow: /reset-password
-Disallow: /profile
-Disallow: /checkout
-Disallow: /order-confirmation
-Disallow: /admin-panel
-Disallow: /admin-panel/
 Disallow: /api/
 
 Sitemap: https://domainedesrevesbleus.eu/sitemap.xml

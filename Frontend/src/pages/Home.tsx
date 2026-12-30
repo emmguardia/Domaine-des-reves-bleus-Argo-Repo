@@ -2,16 +2,10 @@ import React from 'react';
 import { motion } from 'framer-motion';
 import { FaCut, FaHeart, FaArrowRight, FaShoppingBag, FaPaw, FaStar } from 'react-icons/fa';
 import { Link } from 'react-router-dom';
-import SEO from '../components/SEO';
 
 function Home() {
   return (
     <main>
-      <SEO 
-        title="Laurence Melozay - Domaine des reves bleus | Toilettage Canin Professionnel Paris"
-        description="Laurence Melozay, toiletteuse professionnelle spécialisée en épilation cocker depuis 2017. Domaine des reves bleus - Salon de toilettage canin professionnel à Paris. Services de toilettage, produits de soin et accessoires pour chiens. BAC PRO élevage canins et félins 2016, Éducateur canin BP 2018."
-        keywords="Laurence Melozay, Domaine des reves bleus, domaine des rêves bleus, toilettage chien Paris, salon toilettage canin, toiletteuse professionnelle, épilation cocker, toilettage spécialisé cocker, toilettage canin professionnel, Paris, BAC PRO élevage canins félins, éducateur canin"
-      />
       <section className="hero-section min-h-screen flex items-center justify-center text-white">
         <div className="container mx-auto px-4 sm:px-6 text-center relative z-10 pt-24 sm:pt-32">
           <motion.div
